@@ -728,6 +728,11 @@ client.on('messageCreate', async (message) => {
 
     const isOwner = SUPER_OWNER_IDS.has(message.author.id);
     const isCreator = message.author.id === CREATOR_ID;
+    const aiMentionContext = {
+        mentionedUserIds: [...new Set(message.mentions.users.keys())].filter(userId => userId !== client.user?.id),
+        botId: client.user?.id || '',
+        hasMassMention: message.mentions.everyone === true
+    };
 
     /* ── Server config cache (60s TTL) ── */
     const cfgCache = client._serverCfgCache || (client._serverCfgCache = new Map());
@@ -771,7 +776,7 @@ client.on('messageCreate', async (message) => {
 
 
     /* ── Bot mention: react only on pure @mention (no other text), AI reply on mention with text ── */
-    if (message.mentions.has(client.user) && !message.mentions.everyone) {
+    if (message.mentions.has(client.user)) {
         const botMentionRegex = new RegExp(`<@!?${client.user.id}>`);
         const strippedContent = message.content.replace(botMentionRegex, '').trim();
 
@@ -834,11 +839,18 @@ client.on('messageCreate', async (message) => {
                     displayName: message.member?.displayName,
                     contextMessage,
                     imageData,
-                    client
+                    client,
+                    mentionedUserIds: aiMentionContext.mentionedUserIds,
+                    botId: aiMentionContext.botId,
+                    hasMassMention: aiMentionContext.hasMassMention
                 });
                 if (answer) {
                     // Only the verified creator gets the reply-author/owner ping exception; mass and role pings stay blocked.
-                    await message.reply(buildSafeReply(answer, { allowOwnerPing: isCreator, pingReplyUser: isCreator }));
+                    await message.reply(buildSafeReply(answer, {
+                        allowOwnerPing: isCreator,
+                        pingReplyUser: isCreator,
+                        allowedUserIds: aiMentionContext.mentionedUserIds
+                    }));
                 }
             } catch (error) {
                 console.error('[footballAI] mention error:', error);
@@ -871,10 +883,17 @@ client.on('messageCreate', async (message) => {
                     displayName: message.member?.displayName,
                     contextMessage,
                     imageData,
-                    client
+                    client,
+                    mentionedUserIds: aiMentionContext.mentionedUserIds,
+                    botId: aiMentionContext.botId,
+                    hasMassMention: aiMentionContext.hasMassMention
                 });
                 if (answer) {
-                    await message.reply(buildSafeReply(answer, { allowOwnerPing: isCreator, pingReplyUser: isCreator }));
+                    await message.reply(buildSafeReply(answer, {
+                        allowOwnerPing: isCreator,
+                        pingReplyUser: isCreator,
+                        allowedUserIds: aiMentionContext.mentionedUserIds
+                    }));
                 }
             }
         } catch (error) {
@@ -923,10 +942,17 @@ client.on('messageCreate', async (message) => {
                             userId: message.author.id,
                             username: message.author.username,
                             displayName: message.member?.displayName,
-                            client
+                            client,
+                            mentionedUserIds: aiMentionContext.mentionedUserIds,
+                            botId: aiMentionContext.botId,
+                            hasMassMention: aiMentionContext.hasMassMention
                         });
                         if (answer) {
-                            return message.reply(buildSafeReply(answer, { allowOwnerPing: isCreator, pingReplyUser: isCreator }));
+                            return message.reply(buildSafeReply(answer, {
+                                allowOwnerPing: isCreator,
+                                pingReplyUser: isCreator,
+                                allowedUserIds: aiMentionContext.mentionedUserIds
+                            }));
                         }
                     } catch (error) {
                         console.error('[footballAI] ai-only channel error:', error);
@@ -962,11 +988,18 @@ client.on('messageCreate', async (message) => {
                     userId: message.author.id,
                     username: message.author.username,
                     displayName: message.member?.displayName,
-                    client
+                    client,
+                    mentionedUserIds: aiMentionContext.mentionedUserIds,
+                    botId: aiMentionContext.botId,
+                    hasMassMention: aiMentionContext.hasMassMention
                 }
             );
             if (answer) {
-                await message.reply(buildSafeReply(answer, { allowOwnerPing: isCreator, pingReplyUser: isCreator }));
+                await message.reply(buildSafeReply(answer, {
+                    allowOwnerPing: isCreator,
+                    pingReplyUser: isCreator,
+                    allowedUserIds: aiMentionContext.mentionedUserIds
+                }));
             }
         } catch (error) {
             console.error('[footballAI] command help error:', error);

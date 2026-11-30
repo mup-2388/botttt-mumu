@@ -219,7 +219,7 @@ function buildPersonalityBlock({ userId, guildId, displayName, username, content
     /* Mention + formatting syntax */
     lines.push(
         `DISCORD SYNTAX YOU MAY USE:\n` +
-        `- Tag the person you are replying to at most ONCE with <@${userId}> — never anyone else, never a role, never @everyone/@here.\n` +
+        `- You may tag multiple relevant individual users using their exact <@ID> from the current message. Never invent IDs, repeat a tag, tag someone not mentioned by the user, or ping a role/@everyone/@here. Keep tags selective.\n` +
         `- Formatting: **bold**, *italic*, __underline__, ~~strike~~, ||spoiler||, \`code\`.\n` +
         `- Timestamps: <t:1700000000:R> (relative) or <t:1700000000:F> (full date).\n` +
         `- Custom emojis look like <:name:id> (static) or <a:name:id> (animated). You may use the ones listed below.\n` +
