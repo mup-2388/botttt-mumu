@@ -367,7 +367,7 @@ async function startSetupWizard(message) {
                 if (primaryRoleIds.has(String(role.id)) || bundleRoleIdsUsed.has(String(role.id))) {
                     throw new Error('That role is already used by another choice or bundle.');
                 }
-                await selfRoles.validateAssignableRole(message.guild, role.id);
+                await selfRoles.validateAssignableRole(message.guild, role.id, message.member);
             } catch (error) {
                 await send(`❌ ${error.message || 'I could not find that server role.'} Mention a different role, or type \`cancel\`.`);
                 continue;
@@ -416,7 +416,7 @@ async function startSetupWizard(message) {
                 for (const id of uniqueIds) {
                     const bundleRole = message.guild.roles.cache.get(id);
                     if (!bundleRole) throw new Error(`Role ${id} is not in this server.`);
-                    await selfRoles.validateAssignableRole(message.guild, id);
+                    await selfRoles.validateAssignableRole(message.guild, id, message.member);
                     foundRoles.push(bundleRole);
                 }
                 return foundRoles;

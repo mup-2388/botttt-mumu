@@ -342,6 +342,53 @@ test('dangerous and above-bot roles are rejected before a panel can grant them',
     await assert.rejects(service.validateAssignableRole(guild, 'high'), /above/);
 });
 
+test('self-role managers cannot offer or republish roles at or above their highest role', async () => {
+    const primaryRole = safeRole('primary', 4);
+    const highRole = safeRole('high', 5);
+    const manager = makeMember('manager-1');
+    manager.roles.highest = { position: 5 };
+    const guild = makeGuild({ roles: [primaryRole, highRole], member: manager });
+    const panel = {
+        _id: 'dddddddddddddddddddddddd',
+        guildId: guild.id,
+        key: 'community',
+        title: 'Community roles',
+        description: '',
+        color: 0x5865F2,
+        status: 'paused',
+        messageId: 'message-1',
+        groups: [{
+            key: 'interests',
+            name: 'Interests',
+            mode: 'multiple',
+            minSelections: 0,
+            maxSelections: 0,
+            options: [{ roleId: highRole.id, label: 'High role', emoji: '⭐', bundleRoleIds: [] }]
+        }],
+        save: async () => {}
+    };
+    const service = loadSelfRoles({ panelModel: { findOne: async () => panel } });
+
+    await assert.rejects(service.validateAssignableRole(guild, highRole.id, manager), /highest role must be above/);
+    await assert.rejects(service.runAdminAction({
+        action: 'role', guild, userId: manager.id,
+        options: {
+            panelKey: panel.key,
+            groupName: 'Interests',
+            roleId: primaryRole.id,
+            bundleRoleIds: [highRole.id]
+        }
+    }), /highest role must be above/);
+    await assert.rejects(service.runAdminAction({
+        action: 'publish', guild, userId: manager.id,
+        options: { panelKey: panel.key, channel: { id: 'channel-1' } }, client: {}
+    }), /highest role must be above/);
+    await assert.rejects(service.runAdminAction({
+        action: 'resume', guild, userId: manager.id,
+        options: { panelKey: panel.key }
+    }), /highest role must be above/);
+});
+
 test('expiry worker removes a due role once and marks its grant expired', async () => {
     const roleId = '222222222222222222';
     const member = makeMember('user-2', [roleId]);

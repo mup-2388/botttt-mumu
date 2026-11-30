@@ -1,4 +1,5 @@
 const { EmbedBuilder, PermissionFlagsBits } = require('discord.js');
+const { canManageRole } = require('../../utils/roleHierarchy');
 
 module.exports = {
     name: 'massrole',
@@ -34,8 +35,13 @@ module.exports = {
 
         if (!role) return message.reply("❓ **Could not find that role.** Make sure you mention it or provide a valid ID.");
 
-        if (role.position >= message.guild.members.me.roles.highest.position) {
+        const botHighestPosition = Number(message.guild.members.me?.roles?.highest?.position);
+        if (!Number.isFinite(botHighestPosition) || role.position >= botHighestPosition) {
             return message.reply("❌ **Hierarchy Error.** My role is too low to manage this role.");
+        }
+
+        if (!canManageRole(message.member, role, message.guild)) {
+            return message.reply("❌ **Hierarchy Error.** Your highest role must be above the role you want to change.");
         }
 
         // 4. Extract User IDs (removes mentions formatting if present)
