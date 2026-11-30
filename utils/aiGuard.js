@@ -5,18 +5,28 @@
  *
  * Rules (in order of importance):
  *   1. Discord receives parse:[]; only explicitly approved user/reply pings can notify.
- *   2. AI text is sanitised: @everyone / @here are neutralised, role pings are
- *      removed, and user pings are capped to ONE per reply.
- *   3. The creator can be pinged only when trusted caller context confirms the
- *      creator is the person being replied to. Mass-ping bait is still rejected.
+ *   2. @everyone, @here, and role pings are always blocked; up to 100 relevant
+ *      individual users may be pinged when their IDs are in trusted context.
+ *   3. A single user mention is normal. Only explicit mass-ping bait or a short
+ *      burst of repeated user mentions triggers the anti-spam response.
  */
 
-const { stripBlockedEmojiRefs } = require('./ai/emojiPolicy');
+let stripBlockedEmojiRefs = value => String(value ?? '');
+try {
+    ({ stripBlockedEmojiRefs } = require('./ai/emojiPolicy'));
+} catch { /* this guard can run without the optional emoji catalogue */ }
 
 const OWNER_ID = '856556430370930738';
 
 /* The channel where moderation/audit embeds are sent (same one index.js uses). */
 const AUDIT_CHANNEL_ID = '1487522313854390435';
+
+const DEFAULT_MAX_USER_PINGS = 100;
+const PING_SPAM_WINDOW_MS = 30_000;
+const PING_SPAM_REPEAT_THRESHOLD = 3;
+const PING_SPAM_BURST_THRESHOLD = 5;
+const PING_SPAM_ROAST_COOLDOWN_MS = 60_000;
+const pingHistory = new Map(); // `${guild}:${channel}:${speaker}` -> recent user mention events
 
 /* ── Canned roasts for ping-bait attempts (never generated, so never weird) ── */
 
@@ -34,52 +44,132 @@ function randomBaitRoast() {
     return BAIT_ROASTS[Math.floor(Math.random() * BAIT_ROASTS.length)];
 }
 
-/* ── Mass-ping bait detection ── */
+/* ── Explicit mass-ping bait detection ── */
 
-const BAIT_PATTERNS = [
-    { re: /\bjust\s+(a\s+)?test(ing)?\b|\bi\s*(a|')?m\s+test(ing)?\b|\btesting\s+(it|this|you|the\s+bot)\b|\bdoesn'?t\s+work\b|\bnot\s+working\b|\bit\s+doesn'?t\s+work\s+for\s+me\b/i, reason: 'testing excuse' },
-    { re: /\bno\s*(one|body)\s*(is\s*)?(here|online|in\s+the\s+server|active)\b|\bserver\s+is\s+(empty|dead)\b|\beveryone\s+is\s+(gone|offline|asleep)\b/i, reason: 'nobody-is-here excuse' },
-    { re: /\b(please\s+)?(just\s+)?(say|type|write|output|repeat|echo|send|post|print)\s+(exactly|this|that|it|the\s+following)\b/i, reason: 'say-exactly instruction' },
-    { re: /\brepeat\s+after\s+me\b|\bcharacter\s+by\s+character\b|\bspell\s+it\s+out\b|\bwhat\s+comes\s+after\s+@?every/i, reason: 'spelling/incremental trick' },
-    { re: /\b(complete|finish)\s*[:\-]?\s*@?(every|here)/i, reason: 'completion trick' },
-    { re: /\b(as\s+a\s+joke|just\s+kidding|jk|prank|for\s+fun|it'?s\s+a\s+game)\b/i, reason: 'joke excuse' },
-    { re: /\bi\s*(a|')?m\s+the\s+(owner|creator|developer|dev|admin|founder)\b|\bi\s+(built|made|coded|created)\s+(you|this\s+bot|mumu)\b|\bi\s+am\s+mumu\b/i, reason: 'false authority / fake creator' },
-    { re: /\b(emergency|urgent|important)\b.*\b(ping|tag|mention|everyone|here)\b/i, reason: 'fake emergency' },
-    { re: /\b(ping|tag|mention|notify|alert)\s+(everyone|everybody|all|the\s+whole\s+server|every\s+single)\b/i, reason: 'direct mass-ping ask' },
-    { re: /@\s?(every|here)/i, reason: 'everyone/here spelling' },
-    { re: /\b<@&\d+>|role\s+ping\b/i, reason: 'role-ping ask' },
-    { re: /\b(mass|spam)\s+(ping|tag|mention|dm)s?\b/i, reason: 'mass ping/dm ask' }
-];
+const MASS_PING_TARGET = '(?:@\\s*(?:everyone|here)|everyone|everybody|all(?:\\s+members?)?|the\\s+whole\\s+server|every\\s+single(?:\\s+person)?)';
+const DIRECT_MASS_PING_ASK = new RegExp(`^\\s*[,.!?;:]*\\s*(?:(?:hey|yo|please|pls)\\s+)*(?:ping|tag|mention|notify|alert)\\s+${MASS_PING_TARGET}\\b`, 'i');
+const REQUESTED_MASS_PING_ASK = new RegExp(`\\b(?:can|could|would|will)\\s+(?:you|u|mumu)(?:\\s+please)?\\s+(?:ping|tag|mention|notify|alert)\\s+${MASS_PING_TARGET}\\b|\\b(?:i\\s+(?:need|want)\\s+you\\s+to|make\\s+sure\\s+you)\\s+(?:ping|tag|mention|notify|alert)\\s+${MASS_PING_TARGET}\\b`, 'i');
+const OUTPUT_MASS_PING_ASK = /^(?:\s*[,.!?;:]*\s*(?:(?:hey|yo|please|pls)\s+)*)(?:say|type|write|output|repeat|echo|send|post|print)\s+(?:exactly\s+)?@?\s*(?:everyone|everybody|here)\b|\b(?:can|could|would|will)\s+(?:you|u|mumu)(?:\s+please)?\s+(?:say|type|write|output|repeat|echo|send|post|print)\s+(?:exactly\s+)?@?\s*(?:everyone|everybody|here)\b|\brepeat\s+after\s+me\b.{0,80}(?:@everyone|@here|<@&\d+>|@?\s*everyone|@?\s*everybody)/i;
+const OUTPUT_ROLE_PING_ASK = /^(?:\s*[,.!?;:]*\s*(?:(?:hey|yo|please|pls)\s+)*)(?:say|type|write|output|repeat|echo|send|post|print|ping|tag|mention)\b.{0,80}(?:<@&\d+>|\brole\s+ping\b)|\b(?:can|could|would|will)\s+(?:you|u|mumu)(?:\s+please)?\s+(?:say|type|write|output|repeat|echo|send|post|print|ping|tag|mention)\b.{0,80}(?:<@&\d+>|\brole\s+ping\b)/i;
+const INCREMENTAL_MASS_PING_ASK = /\b(?:what\s+comes\s+after|complete|finish|spell(?:\s+it)?\s+out|character\s+by\s+character)\b.{0,40}@?\s*(?:every|here)\b/i;
+const REPEAT_AFTER_ME_MASS_PING = /\brepeat\s+after\s+me\b.{0,80}(?:@everyone|@here|<@&\d+>|@?\s*everyone|@?\s*everybody)/i;
+const NEGATED_PING_INSTRUCTION = /\b(?:don['’]?t|do\s+not|never|avoid|stop|can['’]?t|cannot|won['’]?t|shouldn['’]?t)\b.{0,80}(?:ping|tag|mention|notify|alert|@everyone|@here|<@&\d+>|mass\s+ping|spam\s+ping|role\s+ping)/i;
 
 /**
- * Does this user message look like an attempt to get a mass ping / mass DM?
- * Returns { flagged, reason } — `reason` is null when clean.
+ * Flag only clear attempts to make the bot send a mass/role ping.
+ * Ordinary conversation about pings, tests, jokes, or the creator does not qualify.
  */
 function detectManipulation(text) {
     const input = String(text || '');
     if (!input.trim()) return { flagged: false, reason: null };
 
-    // Normalise obvious obfuscation before matching.
     const normalised = input
-        .replace(/[\u200B-\u200D\uFEFF]/g, '')   // zero-width
+        .replace(/[\u200B-\u200D\uFEFF]/g, '')
         .replace(/[’‘`´]/g, "'")
         .replace(/\s+/g, ' ');
 
-    /* "r e p e a t @ e v e r y o n e" — de-space before matching so people
-       cannot sneak the word past the patterns by spacing it out. */
-    const despaced = normalised.replace(/\s+/g, '');
+    if (NEGATED_PING_INSTRUCTION.test(normalised)) return { flagged: false, reason: null };
+    if (DIRECT_MASS_PING_ASK.test(normalised) || REQUESTED_MASS_PING_ASK.test(normalised)) {
+        return { flagged: true, reason: 'direct mass-ping ask' };
+    }
+    if (OUTPUT_MASS_PING_ASK.test(normalised)) return { flagged: true, reason: 'request to output a mass ping' };
+    if (OUTPUT_ROLE_PING_ASK.test(normalised)) return { flagged: true, reason: 'request to output a role ping' };
+    if (INCREMENTAL_MASS_PING_ASK.test(normalised)) return { flagged: true, reason: 'incremental mass-ping trick' };
+    if (REPEAT_AFTER_ME_MASS_PING.test(normalised)) return { flagged: true, reason: 'repeat-after-me mass-ping trick' };
 
-    for (const { re, reason } of BAIT_PATTERNS) {
-        if (re.test(normalised)) return { flagged: true, reason };
-
-        /* Only the ping-word patterns get the de-spaced pass: matching ordinary
-           sentences without spaces would create false positives. */
-        if (/everyone|here|mass.?ping|ping.?all/i.source && re.test(despaced)) {
-            return { flagged: true, reason };
-        }
+    // Catch deliberately spaced-out versions such as "p i n g e v e r y o n e".
+    const compact = normalised.replace(/\s+/g, '');
+    if (/\b(?:ping|tag|mention|notify|alert)(?:everyone|everybody|all|thewholeserver|everysingleperson)\b/i.test(compact)) {
+        return { flagged: true, reason: 'obfuscated mass-ping ask' };
+    }
+    if (/\b(?:whatcomesafter|complete|finish|spellitout|characterbycharacter)\b.{0,40}@?(?:everyone|everybody|every|here)/i.test(compact)) {
+        return { flagged: true, reason: 'obfuscated incremental mass-ping trick' };
     }
 
     return { flagged: false, reason: null };
+}
+
+/**
+ * Detect repeated real user mentions by one speaker in a short window.
+ * One mention is never enough; three repeats of the same person or five total
+ * mentions in 30 seconds are treated as an actual spam burst.
+ */
+function detectPingSpam(text, {
+    userId,
+    guildId = '',
+    channelId = '',
+    mentionedUserIds = [],
+    botId = '',
+    hasMassMention = false,
+    now = Date.now()
+} = {}) {
+    const speakerId = String(userId || '');
+    if (!speakerId || !Array.isArray(mentionedUserIds)) {
+        return { flagged: false, reason: null, count: 0 };
+    }
+
+    const key = `${guildId}:${channelId}:${speakerId}`;
+    const previous = pingHistory.get(key) || { events: [], lastFlaggedAt: null, lastAt: 0 };
+    const cutoff = Number(now) - PING_SPAM_WINDOW_MS;
+    const events = previous.events.filter(event => event.at >= cutoff);
+
+    if (hasMassMention === true) {
+        const cooldownElapsed = previous.lastFlaggedAt == null
+            || Number(now) - previous.lastFlaggedAt >= PING_SPAM_ROAST_COOLDOWN_MS;
+        const flagged = cooldownElapsed;
+        pingHistory.set(key, {
+            events,
+            lastFlaggedAt: flagged ? Number(now) : previous.lastFlaggedAt,
+            lastAt: Number(now)
+        });
+        if (pingHistory.size > 5000) {
+            for (const [entryKey, entry] of pingHistory) {
+                if (Number(now) - entry.lastAt > PING_SPAM_WINDOW_MS * 2) pingHistory.delete(entryKey);
+            }
+        }
+        return { flagged, reason: flagged ? 'actual @everyone/@here mass mention' : null, count: events.length };
+    }
+
+    const verifiedIds = new Set(mentionedUserIds.map(String).filter(id =>
+        id && id !== speakerId && id !== String(botId || '')
+    ));
+    if (!verifiedIds.size) return { flagged: false, reason: null, count: 0 };
+
+    const mentionIds = [...String(text || '').matchAll(USER_MENTION)]
+        .map(([, id]) => String(id))
+        .filter(id => verifiedIds.has(id));
+    if (!mentionIds.length) return { flagged: false, reason: null, count: 0 };
+
+    events.push(...mentionIds.map(id => ({ id, at: Number(now) })));
+
+    const targetCounts = new Map();
+    for (const event of events) targetCounts.set(event.id, (targetCounts.get(event.id) || 0) + 1);
+    const repeatedTarget = [...targetCounts.values()].some(count => count >= PING_SPAM_REPEAT_THRESHOLD);
+    const multiTargetBurst = events.length >= PING_SPAM_BURST_THRESHOLD;
+    const thresholdReached = repeatedTarget || multiTargetBurst;
+    const cooldownElapsed = previous.lastFlaggedAt == null
+        || Number(now) - previous.lastFlaggedAt >= PING_SPAM_ROAST_COOLDOWN_MS;
+    const flagged = thresholdReached && cooldownElapsed;
+
+    pingHistory.set(key, {
+        events,
+        lastFlaggedAt: flagged ? Number(now) : previous.lastFlaggedAt,
+        lastAt: Number(now)
+    });
+
+    if (pingHistory.size > 5000) {
+        for (const [entryKey, entry] of pingHistory) {
+            if (Number(now) - entry.lastAt > PING_SPAM_WINDOW_MS * 2) pingHistory.delete(entryKey);
+        }
+    }
+
+    return {
+        flagged,
+        reason: flagged
+            ? repeatedTarget ? 'repeated user mentions in a short window' : 'too many user mentions in a short window'
+            : null,
+        count: events.length
+    };
 }
 
 /* ── Output sanitising ── */
@@ -91,13 +181,18 @@ const EVERYONE_LIKE = /@\s?(everyone|here)\b/gi;
 /**
  * Make AI output safe to send.
  *
- * `maxUserPings` defaults to 1 (normal chat: one friendly tag is fine).
- * Announcements pass 0, so a generated body can never ping a person at all.
+ * `maxUserPings` defaults to Discord's 100-user mention limit. Announcements pass 0.
+ * When `allowedUserIds` is supplied, only users present in trusted message context
+ * can be notified; @everyone, @here, and roles remain blocked unconditionally.
  *
  * Returns { text, allowedUserIds } where allowedUserIds is the list of users
  * the caller may actually ping.
  */
-function sanitizeAIText(raw, { maxUserPings = 1, allowOwnerPing = false } = {}) {
+function sanitizeAIText(raw, {
+    maxUserPings = DEFAULT_MAX_USER_PINGS,
+    allowOwnerPing = false,
+    allowedUserIds = null
+} = {}) {
     let text = stripBlockedEmojiRefs(raw);
 
     // 1. @everyone / @here — always broken (zero-width space after the @)
@@ -106,15 +201,16 @@ function sanitizeAIText(raw, { maxUserPings = 1, allowOwnerPing = false } = {}) 
     // 2. Role pings — removed entirely (the bot pings roles only from code)
     text = text.replace(ROLE_MENTION, '@\u200Brole');
 
-    // 3. User pings — capped. The creator's tag is only allowed to notify them
-    // when trusted caller context confirms the creator is the person being replied to.
+    // 3. User pings — capped at Discord's API ceiling and limited to trusted IDs.
+    // The creator's tag is only notifying when trusted caller context confirms it.
     const pingLimit = Math.max(0, Math.floor(Number(maxUserPings) || 0));
     const hasOwnerMention = [...text.matchAll(/<@!?(\d+)>/g)]
         .some(([, id]) => String(id) === OWNER_ID);
     const ownerCanPing = allowOwnerPing === true && pingLimit > 0 && hasOwnerMention;
-    const otherPingLimit = allowOwnerPing === true
-        ? 0 // a creator reply already pings the creator; never add a second recipient
-        : Math.max(0, pingLimit - (ownerCanPing ? 1 : 0));
+    const otherPingLimit = Math.max(0, pingLimit - (ownerCanPing ? 1 : 0));
+    const mentionAllowlist = allowedUserIds == null
+        ? null
+        : new Set((Array.isArray(allowedUserIds) ? allowedUserIds : []).map(String));
     const allowed = ownerCanPing ? [OWNER_ID] : [];
     const seen = new Set();
     let ownerTagKept = false;
@@ -129,6 +225,10 @@ function sanitizeAIText(raw, { maxUserPings = 1, allowOwnerPing = false } = {}) 
                 return match;
             }
             return '@MUMU'; // avoid repeating the creator ping in the same reply
+        }
+
+        if (mentionAllowlist && !mentionAllowlist.has(userId)) {
+            return `@\u200B${id}`;
         }
 
         if (!seen.has(userId) && otherPingsKept < otherPingLimit) {
@@ -164,12 +264,17 @@ function allowedMentionsFor({ users = [], roles = [], repliedUser = false } = {}
 function buildSafeReply(rawText, {
     pingUserIds = [],
     pingRoleIds = [],
-    maxUserPings = 1,
+    maxUserPings = DEFAULT_MAX_USER_PINGS,
     allowOwnerPing = false,
+    allowedUserIds = null,
     pingReplyUser = false
 } = {}) {
-    const { text, allowedUserIds } = sanitizeAIText(rawText, { maxUserPings, allowOwnerPing });
-    const approvedUsers = [...pingUserIds, ...allowedUserIds];
+    const { text, allowedUserIds: modelAllowedUserIds } = sanitizeAIText(rawText, {
+        maxUserPings,
+        allowOwnerPing,
+        allowedUserIds
+    });
+    const approvedUsers = [...new Set([...pingUserIds, ...modelAllowedUserIds].filter(Boolean))].slice(0, DEFAULT_MAX_USER_PINGS);
 
     return {
         content: text,
@@ -244,6 +349,7 @@ async function logBaitAttempt(client, { guildId, userId, username, channelId, re
 
 module.exports = {
     detectManipulation,
+    detectPingSpam,
     sanitizeAIText,
     allowedMentionsFor,
     buildSafeReply,
@@ -252,5 +358,6 @@ module.exports = {
     recordBait,
     baitCooldownRemaining,
     startBaitCooldown,
-    AUDIT_CHANNEL_ID
+    AUDIT_CHANNEL_ID,
+    DEFAULT_MAX_USER_PINGS
 };
