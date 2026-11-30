@@ -206,7 +206,7 @@ test('teamrolessync preserves role colors while still adding missing team member
                 roles: { highest: { position: 10 } },
                 permissions: { has: () => true }
             },
-            fetch: async id => id === member.id ? member : null
+            fetch: async id => id === member.id ? member : id === 'organizer-1' ? { id: 'organizer-1', roles: { highest: { position: 10 } } } : null
         },
         roles: { cache: { find: predicate => predicate(role) ? role : undefined } }
     };
@@ -216,6 +216,7 @@ test('teamrolessync preserves role colors while still adding missing team member
 
     await command.runSync({
         guild,
+        actorId: 'organizer-1',
         reply: async () => progressMessage
     });
 
@@ -225,4 +226,50 @@ test('teamrolessync preserves role colors while still adding missing team member
     const finalEmbed = edits.at(-1).embeds[0];
     assert.match(finalEmbed.fields.find(field => field.name === 'Team-role colors').value, /left untouched/);
     assert.match(finalEmbed.description, /\+1 added/);
+});
+
+test('teamrolessync skips all changes when the invoker does not outrank the team role', async () => {
+    let addCalls = 0;
+    let colorCalls = 0;
+    const edits = [];
+    const role = {
+        id: 'role-1',
+        name: 'Falcons',
+        color: 0,
+        position: 5,
+        members: [],
+        setColor: async () => { colorCalls++; }
+    };
+    const actor = { id: 'organizer-2', roles: { highest: { position: 5 } } };
+    const target = {
+        id: 'discord-player-2',
+        user: { bot: false },
+        roles: { highest: { position: 2 }, add: async () => { addCalls++; }, remove: async () => { addCalls++; } }
+    };
+    const command = requireWithMocks('../commands/tournament/teamrolessync', {
+        'discord.js': { ...fakeDiscord(), ActionRowBuilder: class {}, StringSelectMenuBuilder: class {}, ButtonBuilder: class {}, ButtonStyle: {} },
+        '../../models/Tournament': {
+            Team: { find: () => ({ lean: async () => [{ _id: 'team-2', name: 'Falcons', color: '#FF0000' }] }) },
+            Player: { find: () => ({ select() { return this; }, lean: async () => [{ discordID: 'discord-player-2' }] }) },
+            TournamentPlayer: { find: () => ({ select() { return this; }, lean: async () => [] }) },
+            ServerConfig: { findOne: () => ({ lean: async () => ({ teamRoleColorsEnabled: true }) }) }
+        },
+        '../../utils/isOrganizer': { OWNER_IDS: [], isOrganizer: async () => true }
+    });
+    const guild = {
+        id: 'guild-4',
+        ownerId: 'guild-owner',
+        members: {
+            me: { roles: { highest: { position: 10 } }, permissions: { has: () => true } },
+            fetch: async id => id === actor.id ? actor : id === target.id ? target : null
+        },
+        roles: { cache: { find: predicate => predicate(role) ? role : undefined } }
+    };
+    const progressMessage = { edit: async payload => { edits.push(payload); return payload; } };
+
+    await command.runSync({ guild, actorId: actor.id, reply: async () => progressMessage });
+
+    assert.equal(addCalls, 0);
+    assert.equal(colorCalls, 0);
+    assert.match(edits.at(-1).embeds[0].description, /your highest role is not above this team role/i);
 });

@@ -24,6 +24,7 @@ const {
 
 const { isOrganizer } = require('../../utils/isOrganizer');
 const { getTournamentByKey, getDefaultTournament } = require('../../utils/getTournament');
+const { canManageRole } = require('../../utils/roleHierarchy');
 
 module.exports = {
     name: 'assignroles',
@@ -58,6 +59,7 @@ module.exports = {
             return await runAssignRoles({
                 guild: message.guild,
                 key,
+                actorId: message.author.id,
                 reply: payload => message.reply(payload)
             });
         } catch (error) {
@@ -83,6 +85,7 @@ module.exports = {
             return await runAssignRoles({
                 guild: interaction.guild,
                 key,
+                actorId: interaction.user.id,
                 reply: payload => interaction.editReply(payload)
             });
         } catch (error) {
@@ -99,7 +102,7 @@ module.exports = {
    CORE LOGIC
 ==================================================== */
 
-async function runAssignRoles({ guild, key, reply }) {
+async function runAssignRoles({ guild, key, actorId, reply }) {
     /* ── Resolve tournament ── */
     const tournament = key
         ? await getTournamentByKey(guild.id, key, { includeCompleted: true })
@@ -191,7 +194,11 @@ async function runAssignRoles({ guild, key, reply }) {
     const playerRole = playerRoleId ? guild.roles.cache.get(playerRoleId) : null;
 
     const botMember = await guild.members.fetch(guild.client.user.id).catch(() => null);
+    const actorMember = actorId ? await guild.members.fetch(String(actorId)).catch(() => null) : null;
     const canManageRoles = botMember?.permissions.has('ManageRoles') ?? false;
+    // Organizer authorization is separate from Discord's role hierarchy; retain both checks.
+    const canAssignCaptainRole = captainRole && canManageRole(actorMember, captainRole, guild);
+    const canAssignPlayerRole = playerRole && canManageRole(actorMember, playerRole, guild);
 
     /* ── Assign roles ── */
     const results = {
@@ -208,7 +215,7 @@ async function runAssignRoles({ guild, key, reply }) {
     const failedPlayers = [];
 
     // Assign captain role
-    if (captainRole && canManageRoles) {
+    if (captainRole && canManageRoles && canAssignCaptainRole) {
         for (const discordID of captainIds) {
             const member = await guild.members.fetch(discordID).catch(() => null);
             if (!member) {
@@ -236,13 +243,20 @@ async function runAssignRoles({ guild, key, reply }) {
                 failedCaptains.push({ id: discordID, reason: 'permission error' });
             }
         }
-    } else if (captainRole && !canManageRoles) {
+    } else if (captainRole) {
         results.captainFailed = captainIds.size;
-        failedCaptains.push({ id: 'all', reason: 'bot lacks Manage Roles permission' });
+        failedCaptains.push({
+            id: 'all',
+            reason: !canManageRoles
+                ? 'bot lacks Manage Roles permission'
+                : !canAssignCaptainRole
+                    ? 'your highest role must be above the captain role'
+                    : 'role hierarchy prevents the bot from managing it'
+        });
     }
 
     // Assign player role
-    if (playerRole && canManageRoles) {
+    if (playerRole && canManageRoles && canAssignPlayerRole) {
         for (const discordID of playerIds) {
             const member = await guild.members.fetch(discordID).catch(() => null);
             if (!member) {
@@ -270,9 +284,16 @@ async function runAssignRoles({ guild, key, reply }) {
                 failedPlayers.push({ id: discordID, reason: 'permission error' });
             }
         }
-    } else if (playerRole && !canManageRoles) {
+    } else if (playerRole) {
         results.playerFailed = playerIds.size;
-        failedPlayers.push({ id: 'all', reason: 'bot lacks Manage Roles permission' });
+        failedPlayers.push({
+            id: 'all',
+            reason: !canManageRoles
+                ? 'bot lacks Manage Roles permission'
+                : !canAssignPlayerRole
+                    ? 'your highest role must be above the player role'
+                    : 'role hierarchy prevents the bot from managing it'
+        });
     }
 
     // Count players with no discordID
@@ -328,20 +349,24 @@ async function runAssignRoles({ guild, key, reply }) {
         });
     }
 
-    if (failedCaptains.length > 0 && failedCaptains[0].id !== 'all') {
-        const lines = failedCaptains.slice(0, 10).map(f => `<@${f.id}> — ${f.reason}`);
+    if (failedCaptains.length > 0) {
+        const lines = failedCaptains[0].id === 'all'
+            ? [failedCaptains[0].reason]
+            : failedCaptains.slice(0, 10).map(f => `<@${f.id}> — ${f.reason}`);
         fields.push({
             name: 'Captain Failures',
-            value: lines.join('\n') + (failedCaptains.length > 10 ? `\n... +${failedCaptains.length - 10} more` : ''),
+            value: lines.join('\n') + (failedCaptains[0].id !== 'all' && failedCaptains.length > 10 ? `\n... +${failedCaptains.length - 10} more` : ''),
             inline: false
         });
     }
 
-    if (failedPlayers.length > 0 && failedPlayers[0].id !== 'all') {
-        const lines = failedPlayers.slice(0, 10).map(f => `<@${f.id}> — ${f.reason}`);
+    if (failedPlayers.length > 0) {
+        const lines = failedPlayers[0].id === 'all'
+            ? [failedPlayers[0].reason]
+            : failedPlayers.slice(0, 10).map(f => `<@${f.id}> — ${f.reason}`);
         fields.push({
             name: 'Player Failures',
-            value: lines.join('\n') + (failedPlayers.length > 10 ? `\n... +${failedPlayers.length - 10} more` : ''),
+            value: lines.join('\n') + (failedPlayers[0].id !== 'all' && failedPlayers.length > 10 ? `\n... +${failedPlayers.length - 10} more` : ''),
             inline: false
         });
     }

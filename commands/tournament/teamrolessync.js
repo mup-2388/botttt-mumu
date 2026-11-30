@@ -14,11 +14,11 @@
  * so someone who is only on a tournament roster is never treated as an
  * "extra" and stripped of their role.
  *
- * Discord hierarchy rules (why some members are skipped):
+ * Discord hierarchy rules (why some changes are skipped):
+ *   • The invoker must outrank every team role being synchronized.
  *   • The bot can only touch a role that sits BELOW its own highest role.
- *   • The bot can only change the roles of a member whose highest role is
- *     BELOW the bot's highest role — admins/owners therefore cannot be
- *     touched, no matter how low the team role is.
+ *   • The bot can only change members whose highest role is BELOW the bot's
+ *     highest role — admins/owners therefore cannot be touched.
  * Skips are reported instead of silently claiming success.
  *
  * Usage:  .teamrolessync [--preview] [--keep-extra]
@@ -41,6 +41,7 @@ const {
 } = require('../../models/Tournament');
 
 const { OWNER_IDS, isOrganizer } = require('../../utils/isOrganizer');
+const { canManageRole } = require('../../utils/roleHierarchy');
 
 const SKIP_LABELS = {
     member_missing: 'member left the server',
@@ -96,6 +97,7 @@ module.exports = {
 
             return await runSync({
                 guild: message.guild,
+                actorId: message.author.id,
                 preview: flags.includes('preview') || flags.includes('dryrun') || flags.includes('dry-run'),
                 keepExtra: flags.includes('keep-extra') || flags.includes('keepextra') || flags.includes('keep_extra'),
                 reply: payload => message.reply(payload)
@@ -127,6 +129,7 @@ module.exports = {
 
             return await runSync({
                 guild: interaction.guild,
+                actorId: interaction.user.id,
                 preview: interaction.options.getBoolean('preview') ?? false,
                 keepExtra: interaction.options.getBoolean('keep_extra') ?? false,
                 reply: payload => interaction.editReply(payload)
@@ -150,7 +153,7 @@ module.exports = {
    CORE LOGIC
 ==================================================== */
 
-async function runSync({ guild, reply, preview = false, keepExtra = false }) {
+async function runSync({ guild, actorId, reply, preview = false, keepExtra = false }) {
     let teamRoleColorsEnabled = true;
     let teamRoleColorsSettingRead = true;
 
@@ -200,6 +203,7 @@ async function runSync({ guild, reply, preview = false, keepExtra = false }) {
     }
 
     const botMember = guild.members.me;
+    const actorMember = actorId ? await guild.members.fetch(String(actorId)).catch(() => null) : null;
     const botHighest = botMember?.roles?.highest?.position ?? -1;
     const canManageRoles = botMember?.permissions?.has(PermissionFlagsBits.ManageRoles) ?? false;
 
@@ -281,6 +285,14 @@ async function runSync({ guild, reply, preview = false, keepExtra = false }) {
                     `⚠️ **${team.name}** → skipped, ${why} ` +
                         `(role position ${role.position}, my highest ${botHighest})`
                 );
+                continue;
+            }
+
+            if (!canManageRole(actorMember, role, guild)) {
+                const why = actorMember
+                    ? 'your highest role is not above this team role'
+                    : 'your role hierarchy could not be verified';
+                results.push(`⚠️ **${team.name}** → skipped, ${why} (role position ${role.position})`);
                 continue;
             }
 

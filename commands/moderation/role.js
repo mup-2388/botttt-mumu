@@ -1,4 +1,5 @@
 const { EmbedBuilder, PermissionFlagsBits } = require('discord.js');
+const { canManageRole } = require('../../utils/roleHierarchy');
 
 module.exports = {
     name: 'role',
@@ -78,8 +79,13 @@ module.exports = {
 
         if (!role) return message.reply("❓ **Which role?**");
 
-        if (role.position >= message.guild.members.me.roles.highest.position) {
+        const botHighestPosition = Number(message.guild.members.me?.roles?.highest?.position);
+        if (!Number.isFinite(botHighestPosition) || role.position >= botHighestPosition) {
             return message.reply("❌ **Hierarchy Error.** My role is too low.");
+        }
+
+        if (!canManageRole(message.member, role, message.guild)) {
+            return message.reply("❌ **Hierarchy Error.** Your highest role must be above the role you want to change.");
         }
 
         // --- Logic for Individual Target ---

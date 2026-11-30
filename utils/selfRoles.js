@@ -11,6 +11,7 @@ const {
 
 const { SelfRolePanel, SelfRoleGrant } = require('../models/SelfRoles');
 const { calculateSelection, checkRoleGates, normalizeKey } = require('./selfRoleRules');
+const { canManageRole } = require('./roleHierarchy');
 
 const OPTIONS_PER_PAGE = 25;
 const MAX_GROUPS = 25;
@@ -296,7 +297,7 @@ async function getBotMember(guild) {
     return null;
 }
 
-async function validateAssignableRole(guild, roleId) {
+async function validateAssignableRole(guild, roleId, actor = null) {
     const role = await getRole(guild, roleId);
     if (!role) throw new Error(`Role \`${roleId}\` is not in this server anymore.`);
     if (role.id === guild.id || role.name === '@everyone') {
@@ -307,6 +308,15 @@ async function validateAssignableRole(guild, roleId) {
     const protectedPermission = BLOCKED_SELFROLE_PERMISSIONS.find(permission => role.permissions?.has?.(permission));
     if (protectedPermission) {
         throw new Error(`**${safeText(role.name)}** has a sensitive permission and cannot be offered as a self-role.`);
+    }
+
+    if (actor !== null && actor !== undefined) {
+        const actorMember = typeof actor === 'string' || typeof actor === 'number' || typeof actor === 'bigint'
+            ? await getMember(guild, actor)
+            : actor;
+        if (!actorMember || !canManageRole(actorMember, role, guild)) {
+            throw new Error(`Your highest role must be above **${safeText(role.name)}** before you can offer it as a self-role.`);
+        }
     }
 
     const botMember = await getBotMember(guild);
@@ -411,7 +421,7 @@ function validatePanelDefinition(panel, mode) {
     }
 }
 
-async function validatePanelRoles(guild, panel) {
+async function validatePanelRoles(guild, panel, actor = null) {
     const roleIds = new Set();
     for (const group of panel.groups || []) {
         for (const option of group.options || []) {
@@ -419,7 +429,7 @@ async function validatePanelRoles(guild, panel) {
             for (const roleId of option.bundleRoleIds || []) roleIds.add(String(roleId));
         }
     }
-    for (const roleId of roleIds) await validateAssignableRole(guild, roleId);
+    for (const roleId of roleIds) await validateAssignableRole(guild, roleId, actor);
 }
 
 async function runAdminAction({ action, guild, userId, options = {}, client }) {
@@ -602,7 +612,7 @@ async function addRoleOption(guild, userId, options) {
     const group = panel.groups.find(item => item.key === normalizeKey(options.groupName, 32));
     if (!group) throw new Error(`Group \`${normalizeKey(options.groupName)}\` was not found in panel \`${panel.key}\`.`);
 
-    const role = await validateAssignableRole(guild, options.roleId);
+    const role = await validateAssignableRole(guild, options.roleId, userId);
     const label = String(options.label || role.name).trim();
     const description = String(options.description ?? '');
     if (!label) throw new Error('Role option label cannot be empty.');
@@ -618,7 +628,7 @@ async function addRoleOption(guild, userId, options) {
     }
     if (bundleRoleIds.includes(String(role.id))) throw new Error('A role cannot bundle itself.');
     for (const bundleId of bundleRoleIds) {
-        await validateAssignableRole(guild, bundleId);
+        await validateAssignableRole(guild, bundleId, userId);
         if (panel.groups.some(candidate => candidate.options.some(option =>
             String(option.roleId) === bundleId || (option.bundleRoleIds || []).map(String).includes(bundleId)))) {
             throw new Error(`Bundled role ${bundleId} is already used by another option in this panel.`);
@@ -773,6 +783,7 @@ async function editPanel(guild, userId, { panelKey, title, description, color })
 async function setPanelStatus(guild, userId, { panelKey }, status) {
     const panel = await requirePanel(guild.id, panelKey);
     if (status === 'published' && !panel.messageId) throw new Error('Publish this panel before resuming it.');
+    if (status === 'published') await validatePanelRoles(guild, panel, userId);
     panel.status = status;
     panel.updatedBy = String(userId);
     await panel.save();
@@ -840,7 +851,7 @@ async function publishPanel({ guild, userId, options, client }) {
     const mode = 'reactions';
     if (options.mode && options.mode !== 'reactions') throw new Error('Self-role panels use emoji reactions; buttons and dropdowns are disabled.');
     validatePanelDefinition(panel, mode);
-    await validatePanelRoles(guild, panel);
+    await validatePanelRoles(guild, panel, userId);
 
     const channel = options.channel || (panel.channelId
         ? guild.channels.cache.get(panel.channelId) || await guild.channels.fetch(panel.channelId).catch(() => null)

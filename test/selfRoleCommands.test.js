@@ -159,10 +159,11 @@ function makeWizardHarness(replies) {
     const sent = [];
     const actions = [];
     const panelDefinitions = [];
+    const roleValidationCalls = [];
     const selfRoles = {
         getPanelByKey: async () => null,
         runAdminAction: async action => { actions.push(action); return `completed ${action.action}`; },
-        validateAssignableRole: async () => role,
+        validateAssignableRole: async (...args) => { roleValidationCalls.push(args); return role; },
         validatePanelDefinition: (panel, mode) => panelDefinitions.push({ panel, mode }),
         getEmojiDescriptor: emoji => ({ key: emoji, reactionValue: emoji, display: emoji })
     };
@@ -185,7 +186,7 @@ function makeWizardHarness(replies) {
         client: {},
         reply: async content => sent.push(content)
     };
-    return { command, message, sent, actions, panelDefinitions, role, channel };
+    return { command, message, sent, actions, panelDefinitions, roleValidationCalls, role, channel };
 }
 
 test('bare .selfroles guides setup and saves custom reaction-role wording before publishing', async () => {
@@ -205,7 +206,7 @@ test('bare .selfroles guides setup and saves custom reaction-role wording before
         'no',
         'publish'
     ];
-    const { command, message, sent, actions, panelDefinitions, channel } = makeWizardHarness(replies);
+    const { command, message, sent, actions, panelDefinitions, roleValidationCalls, channel } = makeWizardHarness(replies);
     await command.execute(message, []);
 
     assert.deepEqual(actions.map(action => action.action), ['create', 'group', 'role', 'edit', 'publish']);
@@ -216,6 +217,8 @@ test('bare .selfroles guides setup and saves custom reaction-role wording before
     assert.equal(actions[2].options.emoji, '🎮');
     assert.equal(actions[2].options.durationMs, 12 * 60 * 60 * 1000);
     assert.equal(actions[4].options.channel, channel);
+    assert.equal(roleValidationCalls.length, 1);
+    assert.equal(roleValidationCalls[0][2], message.member);
     assert.equal(actions[3].options.color, '#123abc');
     assert.equal(panelDefinitions[0].mode, 'reactions');
     assert.ok(sent.some(payload => typeof payload === 'object' && payload.allowedMentions?.parse?.length === 0));
