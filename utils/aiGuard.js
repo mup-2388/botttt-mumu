@@ -7,8 +7,8 @@
  *   1. Discord receives parse:[]; only explicitly approved user/reply pings can notify.
  *   2. @everyone, @here, and role pings are always blocked; up to 100 relevant
  *      individual users may be pinged when their IDs are in trusted context.
- *   3. A single user mention is normal. Only explicit mass-ping bait or a short
- *      burst of repeated user mentions triggers the anti-spam response.
+ *   3. Mentions by themselves never trigger a refusal. Only explicit requests
+ *      for unsafe pings or repeated user-ping requests trigger the anti-spam response.
  */
 
 let stripBlockedEmojiRefs = value => String(value ?? '');
@@ -26,7 +26,7 @@ const PING_SPAM_WINDOW_MS = 30_000;
 const PING_SPAM_REPEAT_THRESHOLD = 3;
 const PING_SPAM_BURST_THRESHOLD = 5;
 const PING_SPAM_ROAST_COOLDOWN_MS = 60_000;
-const pingHistory = new Map(); // `${guild}:${channel}:${speaker}` -> recent user mention events
+const pingHistory = new Map(); // `${guild}:${channel}:${speaker}` -> explicit ping-request events
 
 /* ── Canned roasts for ping-bait attempts (never generated, so never weird) ── */
 
@@ -90,9 +90,24 @@ function detectManipulation(text) {
 }
 
 /**
- * Detect repeated real user mentions by one speaker in a short window.
- * One mention is never enough; three repeats of the same person or five total
- * mentions in 30 seconds are treated as an actual spam burst.
+ * Repeated mention protection is only for an explicit instruction to the bot.
+ * A user tagging people themselves (including @everyone/@here metadata) is not bait.
+ */
+function isExplicitUserPingRequest(text) {
+    const normalized = String(text || '')
+        .replace(/[\u200B-\u200D\uFEFF]/g, '')
+        .replace(/[’‘`´]/g, "'")
+        .replace(/\s+/g, ' ')
+        .trim();
+
+    return /^(?:(?:hey|yo|please|pls)\s+)*(?:ping|tag|mention|notify|alert)\b/i.test(normalized)
+        || /\b(?:can|could|would|will)\s+(?:you|u|mumu)(?:\s+please)?\s+(?:ping|tag|mention|notify|alert)\b|\b(?:i\s+(?:need|want)\s+you\s+to|make\s+sure\s+you)\s+(?:ping|tag|mention|notify|alert)\b/i.test(normalized);
+}
+
+/**
+ * Detect repeated user-ping requests by one speaker in a short window.
+ * Only explicit instructions to the bot count; three repeats of one target or
+ * five total targets in 30 seconds are treated as a request to spam pings.
  */
 function detectPingSpam(text, {
     userId,
@@ -100,9 +115,12 @@ function detectPingSpam(text, {
     channelId = '',
     mentionedUserIds = [],
     botId = '',
-    hasMassMention = false,
     now = Date.now()
 } = {}) {
+    if (!isExplicitUserPingRequest(text)) {
+        return { flagged: false, reason: null, count: 0 };
+    }
+
     const speakerId = String(userId || '');
     if (!speakerId || !Array.isArray(mentionedUserIds)) {
         return { flagged: false, reason: null, count: 0 };
@@ -112,23 +130,6 @@ function detectPingSpam(text, {
     const previous = pingHistory.get(key) || { events: [], lastFlaggedAt: null, lastAt: 0 };
     const cutoff = Number(now) - PING_SPAM_WINDOW_MS;
     const events = previous.events.filter(event => event.at >= cutoff);
-
-    if (hasMassMention === true) {
-        const cooldownElapsed = previous.lastFlaggedAt == null
-            || Number(now) - previous.lastFlaggedAt >= PING_SPAM_ROAST_COOLDOWN_MS;
-        const flagged = cooldownElapsed;
-        pingHistory.set(key, {
-            events,
-            lastFlaggedAt: flagged ? Number(now) : previous.lastFlaggedAt,
-            lastAt: Number(now)
-        });
-        if (pingHistory.size > 5000) {
-            for (const [entryKey, entry] of pingHistory) {
-                if (Number(now) - entry.lastAt > PING_SPAM_WINDOW_MS * 2) pingHistory.delete(entryKey);
-            }
-        }
-        return { flagged, reason: flagged ? 'actual @everyone/@here mass mention' : null, count: events.length };
-    }
 
     const verifiedIds = new Set(mentionedUserIds.map(String).filter(id =>
         id && id !== speakerId && id !== String(botId || '')
@@ -166,7 +167,7 @@ function detectPingSpam(text, {
     return {
         flagged,
         reason: flagged
-            ? repeatedTarget ? 'repeated user mentions in a short window' : 'too many user mentions in a short window'
+            ? repeatedTarget ? 'repeated user-ping requests in a short window' : 'too many requested user pings in a short window'
             : null,
         count: events.length
     };

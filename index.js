@@ -731,7 +731,6 @@ client.on('messageCreate', async (message) => {
     const aiMentionContext = {
         mentionedUserIds: [...new Set(message.mentions.users.keys())].filter(userId => userId !== client.user?.id),
         botId: client.user?.id || '',
-        hasMassMention: message.mentions.everyone === true
     };
 
     /* ── Server config cache (60s TTL) ── */
@@ -842,7 +841,6 @@ client.on('messageCreate', async (message) => {
                     client,
                     mentionedUserIds: aiMentionContext.mentionedUserIds,
                     botId: aiMentionContext.botId,
-                    hasMassMention: aiMentionContext.hasMassMention
                 });
                 if (answer) {
                     // Only the verified creator gets the reply-author/owner ping exception; mass and role pings stay blocked.
@@ -886,7 +884,6 @@ client.on('messageCreate', async (message) => {
                     client,
                     mentionedUserIds: aiMentionContext.mentionedUserIds,
                     botId: aiMentionContext.botId,
-                    hasMassMention: aiMentionContext.hasMassMention
                 });
                 if (answer) {
                     await message.reply(buildSafeReply(answer, {
@@ -945,7 +942,6 @@ client.on('messageCreate', async (message) => {
                             client,
                             mentionedUserIds: aiMentionContext.mentionedUserIds,
                             botId: aiMentionContext.botId,
-                            hasMassMention: aiMentionContext.hasMassMention
                         });
                         if (answer) {
                             return message.reply(buildSafeReply(answer, {
@@ -991,7 +987,6 @@ client.on('messageCreate', async (message) => {
                     client,
                     mentionedUserIds: aiMentionContext.mentionedUserIds,
                     botId: aiMentionContext.botId,
-                    hasMassMention: aiMentionContext.hasMassMention
                 }
             );
             if (answer) {
