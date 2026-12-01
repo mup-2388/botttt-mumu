@@ -470,6 +470,10 @@ async function askFootball(question, options = {}) {
             botId: options.botId || '',
         });
 
+        // A real Discord @everyone/@here ping belongs to the sender. Ignore it
+        // rather than letting the model treat it as a request or reply to it.
+        if (options.hasMassMention === true && !bait.flagged && !pingSpam.flagged) return null;
+
         if (bait.flagged || pingSpam.flagged) {
             if (!isOwner && baitCooldownRemaining(userId) > 0) {
                 return 'You are on a short timeout for repeated ping spam. Give it a minute and try again. 🌱';

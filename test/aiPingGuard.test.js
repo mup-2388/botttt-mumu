@@ -103,11 +103,10 @@ test('one ordinary mention of the creator or another user gets a normal AI respo
     });
 });
 
-test('actual @everyone and @here mentions do not trigger the bot-ping roast', async () => {
+test('actual @everyone and @here mentions are silently ignored', async () => {
     await withGeminiKey(async () => {
-        const expectedResponse = 'Sure, what would you like to know?';
         const calls = { count: 0 };
-        const footballAI = loadFootballAIWithMocks(expectedResponse, calls);
+        const footballAI = loadFootballAIWithMocks('The provider should not be reached.', calls);
 
         for (const [index, mention] of ['@everyone', '@here'].entries()) {
             const answer = await footballAI.askFootball(mention, {
@@ -121,10 +120,10 @@ test('actual @everyone and @here mentions do not trigger the bot-ping roast', as
                 hasMassMention: true
             });
 
-            assert.equal(answer, expectedResponse);
+            assert.equal(answer, null, 'the bot should not reply to an actual mass mention');
         }
 
-        assert.equal(calls.count, 2, 'real mass mentions should reach the AI normally');
+        assert.equal(calls.count, 0, 'actual mass mentions should not reach the AI provider');
     });
 });
 
@@ -137,7 +136,8 @@ test('explicit requests for the bot to ping @everyone are refused before the AI 
             guildId: 'explicit-mass-request-guild',
             channelId: 'explicit-mass-request-channel',
             mentionedUserIds: [],
-            botId: 'bot-id'
+            botId: 'bot-id',
+            hasMassMention: true
         });
 
         assert.ok(answer, 'an explicit bot-ping request should receive a short refusal');
