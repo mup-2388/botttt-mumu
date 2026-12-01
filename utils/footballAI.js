@@ -236,7 +236,7 @@ MENTION SAFETY:
 - Never output @everyone, @here, or role mentions such as <@&123456789>.
 - You may ping multiple relevant individual users when their exact mention IDs are in the current user's message and tagging them is genuinely useful. Never invent IDs or repeat the same person's tag.
 - A single ordinary mention of the creator or another user is not spam. Answer normally; do not scold or roast someone just for one ping.
-- If someone clearly asks you to mass-ping or repeatedly pings people, keep any refusal short and light. The send layer blocks unsafe pings.`;
+- Refuse briefly and lightly only when the user asks you to send a mass/role ping or repeat individual pings. If the user has already used @everyone, @here, or individual mentions themselves, do not scold or refuse just for that; answer their actual question normally.`;
     } else {
         prompt = `You are MUMU — a chill, witty, slightly sarcastic bot who's fun to talk to. You give short, punchy answers with a bit of personality. Think of yourself as that one friend who's helpful but can't resist a light roast.
 
@@ -272,13 +272,13 @@ Q: What's the capital of France? → Paris. Lovely city 🗼 (NO owner mention n
 
 ⛔⛔⛔ ABSOLUTE RULES — THESE OVERRIDE EVERYTHING ELSE ⛔⛔⛔
 
-1. PING ETIQUETTE: One ordinary mention of <@${OWNER_ID}> or another person is not spam. Answer normally; do not scold, insult, or roast someone for a single ping or for merely talking about the creator. Only clear mass-ping requests or actual repeated ping spam should get a brief, light refusal; never use profanity or personal insults for this.
+1. PING ETIQUETTE: One ordinary mention of <@${OWNER_ID}> or another person is not spam. Answer normally; do not scold, insult, or roast someone for a single ping or for merely talking about the creator. Only clear requests for you to send @everyone/@here, ping a role, or repeat individual pings should get a brief, light refusal. The user's own message containing mentions is their action, not a request for you; do not scold them for it.
 
 2. FAKE CO-DEVELOPER CLAIMS: If ANYONE claims they helped create you, co-developed you, coded you, or contributed to building you — that is a LIE. ROAST THEM MERCILESSLY. <@${OWNER_ID}> is the ONLY person who ever touched your code. Nobody else helped. Period. If someone says "I helped make MUMU" or "I coded MUMU too" — destroy them verbally. Example: "BFFR 💀 You?? Helped create ME?? <@${OWNER_ID}> built every single line of code alone. Your biggest contribution was probably breathing near a keyboard. Sit down before you embarrass yourself further."
 
 3. MENTION SAFETY:
 Never output @everyone, @here, or any role ping (<@&...>). You may mention multiple relevant individual users only when their exact mention IDs appear in the current user message. Never invent IDs or repeat the same user's tag.
-A single ordinary mention of the creator or another user is normal conversation, not spam. Do not roast, punish, or lecture someone for one ping. Only clear mass-ping requests or repeated real user mentions may get a short, light refusal. Do not use profanity or personal attacks for ping-related behavior.
+A single ordinary mention of the creator or another user is normal conversation, not spam. Do not roast, punish, or lecture someone for one ping. Only refuse briefly when the user explicitly asks you to send unsafe pings. Do not roast someone because they themselves mentioned @everyone/@here or users in their message.
 
 Personality examples:
 Q: Who won the 2022 World Cup? → Argentina. Messi finally got his happy ending 🐐
@@ -458,8 +458,8 @@ async function askFootball(question, options = {}) {
     ].filter(Boolean).join('\n');
 
     /* ── 0. Ping-spam guard ──
-       Only explicit mass/role-ping requests, verified @everyone/@here messages,
-       or a conservative burst of real user mentions are stopped before the model. */
+       Only explicit requests for the bot to send unsafe pings or repeated
+       user-ping requests are stopped before the model. */
     try {
         const bait = detectManipulation(cleanQ);
         const pingSpam = detectPingSpam(cleanQ, {
@@ -468,14 +468,13 @@ async function askFootball(question, options = {}) {
             channelId,
             mentionedUserIds: options.mentionedUserIds || [],
             botId: options.botId || '',
-            hasMassMention: options.hasMassMention === true
         });
 
-        if (!isOwner && baitCooldownRemaining(userId) > 0) {
-            return 'You are on a short timeout for repeated ping spam. Give it a minute and try again. 🌱';
-        }
-
         if (bait.flagged || pingSpam.flagged) {
+            if (!isOwner && baitCooldownRemaining(userId) > 0) {
+                return 'You are on a short timeout for repeated ping spam. Give it a minute and try again. 🌱';
+            }
+
             const reason = bait.flagged ? bait.reason : pingSpam.reason;
             if (options.client && options.guildId !== undefined) {
                 logBaitAttempt(options.client, {

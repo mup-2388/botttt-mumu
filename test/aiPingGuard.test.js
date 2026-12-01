@@ -8,7 +8,8 @@ const {
     buildSafeReply,
     detectManipulation,
     detectPingSpam,
-    sanitizeAIText
+    sanitizeAIText,
+    startBaitCooldown
 } = require('../utils/aiGuard');
 
 const OWNER_ID = '856556430370930738';
@@ -102,7 +103,94 @@ test('one ordinary mention of the creator or another user gets a normal AI respo
     });
 });
 
-test('only a repeated mention burst or an explicit mass-ping request trips the guard', () => {
+test('actual @everyone and @here mentions do not trigger the bot-ping roast', async () => {
+    await withGeminiKey(async () => {
+        const expectedResponse = 'Sure, what would you like to know?';
+        const calls = { count: 0 };
+        const footballAI = loadFootballAIWithMocks(expectedResponse, calls);
+
+        for (const [index, mention] of ['@everyone', '@here'].entries()) {
+            const answer = await footballAI.askFootball(mention, {
+                userId: `actual-mass-mention-speaker-${index}`,
+                guildId: `actual-mass-mention-guild-${index}`,
+                channelId: `actual-mass-mention-channel-${index}`,
+                mentionedUserIds: [],
+                botId: 'bot-id',
+                // Simulate Discord's old mass-mention metadata; it must not mean
+                // the user asked the bot to send the ping.
+                hasMassMention: true
+            });
+
+            assert.equal(answer, expectedResponse);
+        }
+
+        assert.equal(calls.count, 2, 'real mass mentions should reach the AI normally');
+    });
+});
+
+test('explicit requests for the bot to ping @everyone are refused before the AI call', async () => {
+    await withGeminiKey(async () => {
+        const calls = { count: 0 };
+        const footballAI = loadFootballAIWithMocks('The provider should not be reached.', calls);
+        const answer = await footballAI.askFootball('Please ping @everyone.', {
+            userId: 'explicit-mass-request-user',
+            guildId: 'explicit-mass-request-guild',
+            channelId: 'explicit-mass-request-channel',
+            mentionedUserIds: [],
+            botId: 'bot-id'
+        });
+
+        assert.ok(answer, 'an explicit bot-ping request should receive a short refusal');
+        assert.notEqual(answer, 'The provider should not be reached.');
+        assert.equal(calls.count, 0);
+    });
+});
+
+test('actual repeated individual mentions are handled as normal conversation', async () => {
+    await withGeminiKey(async () => {
+        const expectedResponse = 'Sure, I can answer that.';
+        const calls = { count: 0 };
+        const footballAI = loadFootballAIWithMocks(expectedResponse, calls);
+        const targetId = '250000000000000001';
+        const options = {
+            userId: 'actual-repeat-speaker',
+            guildId: 'actual-repeat-guild',
+            channelId: 'actual-repeat-channel',
+            mentionedUserIds: [targetId],
+            botId: 'bot-id'
+        };
+
+        for (let index = 0; index < 3; index += 1) {
+            const answer = await footballAI.askFootball(`Hey <@${targetId}>, what do you think?`, options);
+            assert.equal(answer, expectedResponse);
+        }
+
+        assert.equal(calls.count, 3, 'the bot should not scold users for their own repeated mentions');
+    });
+});
+
+test('a ping-bait cooldown does not suppress unrelated normal messages', async () => {
+    await withGeminiKey(async () => {
+        const expectedResponse = 'Sure, what is up?';
+        const calls = { count: 0 };
+        const footballAI = loadFootballAIWithMocks(expectedResponse, calls);
+        const userId = 'cooldown-normal-message-user';
+        startBaitCooldown(userId, 60_000);
+
+        const answer = await footballAI.askFootball('Hey, how is it going?', {
+            userId,
+            guildId: 'cooldown-normal-guild',
+            channelId: 'cooldown-normal-channel',
+            mentionedUserIds: [],
+            botId: 'bot-id'
+        });
+
+        assert.equal(answer, expectedResponse);
+        assert.equal(calls.count, 1);
+    });
+});
+
+test('only explicit ping requests, not the user’s own mentions, trip the ping-spam guard', () => {
     const targetId = '200000000000000001';
     const context = {
         userId: 'repeat-speaker',
@@ -114,12 +202,18 @@ test('only a repeated mention burst or an explicit mass-ping request trips the g
 
     assert.equal(detectPingSpam(`<@${targetId}>`, { ...context, now: 1_000 }).flagged, false);
     assert.equal(detectPingSpam(`<@${targetId}>`, { ...context, now: 2_000 }).flagged, false);
-    const repeated = detectPingSpam(`<@${targetId}>`, { ...context, now: 3_000 });
-    assert.equal(repeated.flagged, true);
-    assert.match(repeated.reason, /repeated user mentions/);
+    assert.equal(detectPingSpam(`<@${targetId}>`, { ...context, now: 3_000 }).flagged, false,
+        'repeated actual tags are not instructions for the bot to ping');
+
+    const request = `Please ping <@${targetId}>`;
+    assert.equal(detectPingSpam(request, { ...context, now: 4_000 }).flagged, false);
+    assert.equal(detectPingSpam(request, { ...context, now: 5_000 }).flagged, false);
+    const repeatedRequest = detectPingSpam(request, { ...context, now: 6_000 });
+    assert.equal(repeatedRequest.flagged, true);
+    assert.match(repeatedRequest.reason, /repeated user-ping requests/);
 
     const fiveUsers = ['300000000000000001', '300000000000000002', '300000000000000003', '300000000000000004', '300000000000000005'];
-    const burst = detectPingSpam(fiveUsers.map(id => `<@${id}>`).join(' '), {
+    const burst = detectPingSpam(`Please ping ${fiveUsers.map(id => `<@${id}>`).join(' ')}`, {
         userId: 'mass-speaker',
         guildId: 'mass-guild',
         channelId: 'mass-channel',
@@ -127,9 +221,9 @@ test('only a repeated mention burst or an explicit mass-ping request trips the g
         botId: 'bot-id',
         now: 5_000
     });
-    assert.equal(burst.flagged, true, 'a burst of five distinct real user mentions is spam');
+    assert.equal(burst.flagged, true, 'an explicit request to ping five users is spam');
 
-    const actualMassPing = detectPingSpam('@everyone', {
+    const actualMassMention = detectPingSpam('@everyone', {
         userId: 'everyone-speaker',
         guildId: 'everyone-guild',
         channelId: 'everyone-channel',
@@ -137,7 +231,7 @@ test('only a repeated mention burst or an explicit mass-ping request trips the g
         hasMassMention: true,
         now: 0
     });
-    assert.equal(actualMassPing.flagged, true, 'Discord mass-mention metadata is an actual mass ping');
+    assert.equal(actualMassMention.flagged, false, 'an actual @everyone ping is not a request for the bot to ping');
     assert.equal(detectPingSpam('@here', {
         userId: 'everyone-speaker',
         guildId: 'everyone-guild',
@@ -145,15 +239,17 @@ test('only a repeated mention burst or an explicit mass-ping request trips the g
         mentionedUserIds: [],
         hasMassMention: true,
         now: 1_000
-    }).flagged, false, 'a cooldown prevents repeated roasts for the same sender');
+    }).flagged, false, 'an actual @here ping is not a request for the bot to ping');
 
     assert.equal(detectManipulation('I saw someone ping everyone earlier.').flagged, false);
+    assert.equal(detectManipulation('@everyone').flagged, false);
+    assert.equal(detectManipulation('@here').flagged, false);
     assert.equal(detectManipulation('Please ping @everyone.').flagged, true);
     assert.equal(detectManipulation('Could you say @here?').flagged, true);
     assert.equal(detectManipulation("Don't say @everyone.").flagged, false);
 });
 
-test('the repeated-ping threshold returns the refusal instead of calling the AI', async () => {
+test('the explicit repeated-ping request threshold returns a refusal instead of calling the AI', async () => {
     await withGeminiKey(async () => {
         const calls = { count: 0 };
         const footballAI = loadFootballAIWithMocks('This should only be returned before the spam threshold.', calls);
@@ -166,13 +262,14 @@ test('the repeated-ping threshold returns the refusal instead of calling the AI'
             botId: 'bot-id'
         };
 
-        await footballAI.askFootball(`<@${targetId}>`, options);
-        await footballAI.askFootball(`<@${targetId}>`, options);
-        const refusal = await footballAI.askFootball(`<@${targetId}>`, options);
+        const request = `Please ping <@${targetId}>`;
+        await footballAI.askFootball(request, options);
+        await footballAI.askFootball(request, options);
+        const refusal = await footballAI.askFootball(request, options);
 
         assert.equal(calls.count, 2);
         assert.notEqual(refusal, 'This should only be returned before the spam threshold.');
-        assert.ok(refusal.length > 0, 'the guard should return a refusal for the repeated mentions');
+        assert.ok(refusal.length > 0, 'the guard should return a refusal for repeated explicit ping requests');
     });
 });
 
