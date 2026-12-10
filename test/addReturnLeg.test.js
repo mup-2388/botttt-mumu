@@ -34,6 +34,20 @@ class FakeSlashCommandBuilder {
     addStringOption(configure) { configure(new FakeOption()); return this; }
 }
 
+class FakeEmbedBuilder {
+    setColor(color) { this.color = color; return this; }
+    setTitle(title) { this.title = title; return this; }
+    setDescription(description) { this.description = description; return this; }
+    setTimestamp() { return this; }
+}
+
+class FakeAttachmentBuilder {
+    constructor(attachment, options) {
+        this.attachment = attachment;
+        this.name = options.name;
+    }
+}
+
 function makeFixture({
     matchNumber,
     homeTeam,
@@ -107,6 +121,8 @@ function makeHarness(fixtures) {
     const command = requireWithMocks('../commands/tournament/addreturnleg', {
         'discord.js': {
             SlashCommandBuilder: FakeSlashCommandBuilder,
+            EmbedBuilder: FakeEmbedBuilder,
+            AttachmentBuilder: FakeAttachmentBuilder,
             PermissionFlagsBits: { SendMessages: 1 }
         },
         '../../models/Tournament': {
@@ -215,6 +231,59 @@ test('skips a return fixture that already exists and never overwrites it', async
     assert.match(replies[0].content, /return fixtures already present: \*\*1\*\*/);
 });
 
+test('preview shows the exact planned return fixtures and performs no writes', async () => {
+    const fixtures = [
+        makeFixture({ matchNumber: 61, homeTeam: 'Home FC', awayTeam: 'Away FC', homeId: 'home', awayId: 'away', roundLabel: 'Matchday 1' })
+    ];
+    const before = structuredClone(fixtures);
+    const harness = makeHarness(fixtures);
+    const replies = [];
+
+    await harness.command.runAddReturnLeg({
+        guild: { id: 'guild-1' },
+        tournamentKey: 'league-s1',
+        preview: true,
+        reply: async payload => { replies.push(payload); return payload; }
+    });
+
+    assert.equal(harness.calls.inserted.length, 0);
+    assert.deepEqual(fixtures, before);
+    assert.equal(replies[0].embeds[0].title, '🔎 RETURN-LEG PREVIEW · League Season 1');
+    assert.match(replies[0].embeds[0].description, /Would add 1 Pending return fixture/);
+    assert.match(replies[0].embeds[0].description, /#62 · Matchday 2 · Away FC vs Home FC/);
+    assert.match(replies[0].embeds[0].description, /Preview only — no fixtures or tournament data were changed/);
+    assert.deepEqual(replies[0].allowedMentions, { parse: [], users: [], roles: [], repliedUser: false });
+});
+
+test('long previews attach the complete fixture plan without writing', async () => {
+    const fixtures = Array.from({ length: 140 }, (_, index) => makeFixture({
+        matchNumber: index + 1,
+        homeTeam: `Home Club ${index + 1}`,
+        awayTeam: `Away Club ${index + 1}`,
+        homeId: `home-${index + 1}`,
+        awayId: `away-${index + 1}`
+    }));
+    const before = structuredClone(fixtures);
+    const harness = makeHarness(fixtures);
+    const replies = [];
+
+    await harness.command.runAddReturnLeg({
+        guild: { id: 'guild-1' },
+        tournamentKey: 'league-s1',
+        preview: true,
+        reply: async payload => { replies.push(payload); return payload; }
+    });
+
+    assert.equal(harness.calls.inserted.length, 0);
+    assert.deepEqual(fixtures, before);
+    assert.match(replies[0].embeds[0].description, /attached text file contains the complete list/);
+    assert.equal(replies[0].files[0].name, 'return-leg-preview.txt');
+    const completePreview = replies[0].files[0].attachment.toString('utf8');
+    assert.equal(completePreview.split('\n').filter(line => line.startsWith('#')).length, 140);
+    assert.match(completePreview, /#141 · Matchday 280 · Away Club 1 vs Home Club 1/);
+    assert.match(completePreview, /#280 · Matchday 280 · Away Club 140 vs Home Club 140/);
+});
+
 test('skips unplayed first legs and is safe to run again after adding returns', async () => {
     const fixtures = [
         makeFixture({ matchNumber: 31, homeTeam: 'United', awayTeam: 'City', homeId: 'united', awayId: 'city' }),
@@ -273,4 +342,36 @@ test('slash command honors organizer authorization and tournament selection', as
     assert.deepEqual(harness.calls.resolvedKeys, [{ guildId: 'guild-1', key: 'league-s1' }]);
     assert.equal(harness.calls.inserted.length, 1);
     assert.equal(replies.length, 1);
+});
+
+test('testreturnleg command calls the shared planner in preview-only mode', async () => {
+    const calls = [];
+    const command = requireWithMocks('../commands/tournament/testreturnleg', {
+        'discord.js': {
+            SlashCommandBuilder: FakeSlashCommandBuilder,
+            PermissionFlagsBits: { SendMessages: 1 }
+        },
+        '../../utils/isOrganizer': { isOrganizer: async () => true },
+        './addreturnleg': {
+            runAddReturnLeg: async options => {
+                calls.push(options);
+                return options.reply({ content: 'preview result' });
+            }
+        }
+    });
+    const replies = [];
+    const interaction = {
+        guild: { id: 'guild-1' },
+        user: { id: 'organizer-1' },
+        options: { getString: name => name === 'key' ? 'league-s1' : null },
+        deferReply: async () => {},
+        editReply: async payload => { replies.push(payload); return payload; }
+    };
+
+    await command.slashExecute(interaction);
+
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].preview, true);
+    assert.equal(calls[0].tournamentKey, 'league-s1');
+    assert.equal(replies[0].content, 'preview result');
 });

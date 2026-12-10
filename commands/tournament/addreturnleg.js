@@ -5,11 +5,12 @@
  * This is intentionally additive: it never edits or deletes existing fixtures,
  * results, standings, tournament settings, or team stats.
  *
+ * Preview first with .testreturnleg [tournamentKey].
  * Usage: .addreturnleg [tournamentKey]
  * Slash: /addreturnleg [key]
  */
 
-const { SlashCommandBuilder, PermissionFlagsBits } = require('discord.js');
+const { SlashCommandBuilder, PermissionFlagsBits, EmbedBuilder, AttachmentBuilder } = require('discord.js');
 const { Fixture } = require('../../models/Tournament');
 const { resolveTournament } = require('../../utils/getTournament');
 const { isOrganizer } = require('../../utils/isOrganizer');
@@ -20,7 +21,7 @@ const GENERATION_LOCKS = new Set();
 
 module.exports = {
     name: 'addreturnleg',
-    description: 'Add missing home-and-away return fixtures for played league/group matches.',
+    description: 'Add missing return fixtures for played league/group matches; preview first with testreturnleg.',
     usage: '.addreturnleg [tournamentKey]',
     aliases: ['returnleg', 'secondleg'],
     hidden: false,
@@ -29,7 +30,7 @@ module.exports = {
 
     data: new SlashCommandBuilder()
         .setName('addreturnleg')
-        .setDescription('Add missing return fixtures for played league/group matches')
+        .setDescription('Add missing return fixtures for played league/group matches (preview with testreturnleg first)')
         .addStringOption(option =>
             option.setName('key')
                 .setDescription('Tournament key (default: the server default tournament)')
@@ -87,7 +88,7 @@ module.exports = {
  * Add one reversed-home/away fixture for each eligible played first-leg match
  * that does not already have its reverse fixture. Re-running is safe.
  */
-async function runAddReturnLeg({ guild, tournamentKey = null, reply }) {
+async function runAddReturnLeg({ guild, tournamentKey = null, reply, preview = false }) {
     const resolved = await resolveTournament(guild.id, tournamentKey);
     if (!resolved.tournament) return reply({ content: resolved.error || '❌ Tournament not found.' });
 
@@ -183,9 +184,21 @@ async function runAddReturnLeg({ guild, tournamentKey = null, reply }) {
             });
         }
 
+        const documents = fixturesToCreate;
+        if (preview) {
+            return reply(buildReturnLegPreview({
+                tournament,
+                documents,
+                alreadyHadReturn,
+                unplayedCount,
+                cancelledCount,
+                duplicatePlayedPair,
+                invalidFixtures
+            }));
+        }
+
         // insertMany only inserts new Pending documents. There are deliberately
         // no update/delete calls in this command.
-        const documents = fixturesToCreate;
         await Fixture.insertMany(documents);
 
         return reply({
@@ -203,6 +216,69 @@ async function runAddReturnLeg({ guild, tournamentKey = null, reply }) {
     } finally {
         GENERATION_LOCKS.delete(lockKey);
     }
+}
+
+function buildReturnLegPreview({
+    tournament,
+    documents,
+    alreadyHadReturn,
+    unplayedCount,
+    cancelledCount,
+    duplicatePlayedPair,
+    invalidFixtures
+}) {
+    const start = documents[0].matchNumber;
+    const end = documents[documents.length - 1].matchNumber;
+    const summary = [
+        `**Would add ${documents.length} Pending return fixture(s).**`,
+        `Match numbers: **${start}–${end}**. Home and away are reversed from each played first leg.`,
+        `Already present: **${alreadyHadReturn}** · Unplayed/live skipped: **${unplayedCount}** · Cancelled skipped: **${cancelledCount}** · Invalid/duplicate skipped: **${invalidFixtures + duplicatePlayedPair}**`,
+        'If this list looks right, run `.addreturnleg` or `/addreturnleg` with the same tournament key to create the fixtures.',
+        '',
+        '**Proposed fixtures:**'
+    ].join('\n');
+    const lines = documents.map(fixture =>
+        `#${fixture.matchNumber} · ${fixture.roundLabel || 'Return leg'} · ${fixture.homeTeam} vs ${fixture.awayTeam}`
+    );
+    const maxDescriptionLength = 3900;
+    const visibleLines = [];
+    let description = summary;
+
+    for (const line of lines) {
+        const next = `${description}\n${line}`;
+        // Reserve room for the omitted-count note if the full plan is too long.
+        if (next.length > maxDescriptionLength - 80) break;
+        description = next;
+        visibleLines.push(line);
+    }
+
+    const omitted = lines.length - visibleLines.length;
+    if (omitted > 0) {
+        description += `\n…and ${omitted} more fixture(s); the attached text file contains the complete list.`;
+    }
+    description += '\n\n**Preview only — no fixtures or tournament data were changed.**';
+
+    const title = String(tournament.name || tournament.tournamentKey);
+    const embed = new EmbedBuilder()
+        .setColor(0xFEE75C)
+        .setTitle(`🔎 RETURN-LEG PREVIEW · ${title.slice(0, 220)}`)
+        .setDescription(description)
+        .setTimestamp();
+    const files = omitted > 0
+        ? [new AttachmentBuilder(Buffer.from([
+            `Return-leg preview for ${title}`,
+            `Would add ${documents.length} Pending return fixture(s).`,
+            `Match numbers: ${start}–${end}.`,
+            '',
+            ...lines
+        ].join('\n'), 'utf8'), { name: 'return-leg-preview.txt' })]
+        : [];
+
+    return {
+        embeds: [embed],
+        ...(files.length ? { files } : {}),
+        allowedMentions: { parse: [], users: [], roles: [], repliedUser: false }
+    };
 }
 
 function isEligiblePhase(fixture) {
