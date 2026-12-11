@@ -1,8 +1,8 @@
 /**
  * setaichannel.js
  *
- * Toggle a channel as "AI only" — no commands allowed,
- * but the # AI responses and bot mentions still work.
+ * Toggle a channel as AI-only — prefix and slash commands are blocked,
+ * while AI chat by bot mention or reply remains available.
  *
  * Usage: .setaichannel [#channel]
  * Slash: /setaichannel channel:<channel>
@@ -22,16 +22,16 @@ const { isOrganizer } = require('../../utils/isOrganizer');
 
 module.exports = {
     name: 'setaichannel',
-    description: 'Toggle AI-only mode in a channel (no commands, AI still responds).',
+    description: 'Toggle a channel where commands are blocked but AI chat still works.',
     usage: '.setaichannel [#channel]',
     aliases: ['aichannel', 'setai'],
-    hidden: true,
+    hidden: false,
     cooldown: 3,
     userPermissions: [PermissionFlagsBits.ManageChannels],
 
     data: new SlashCommandBuilder()
         .setName('setaichannel')
-        .setDescription('Toggle AI-only mode in a channel')
+        .setDescription('Toggle command blocking while keeping AI chat available in a channel')
         .addChannelOption(opt =>
             opt.setName('channel')
                 .setDescription('Channel to toggle (defaults to current)')
@@ -115,13 +115,14 @@ async function runToggle({ guild, channel, reply }) {
             { $pull: { aiOnlyChannels: channel.id } },
             { upsert: true }
         );
+        guild.client?._serverCfgCache?.delete(guild.id);
 
         const embed = new EmbedBuilder()
             .setColor(0xE74C3C)
             .setTitle('🔓 AI-ONLY MODE DISABLED')
             .setDescription(
                 `<#${channel.id}> is back to normal.\n` +
-                'Commands are now allowed again.'
+                'Prefix and slash commands are now allowed again.'
             )
             .setTimestamp();
 
@@ -134,16 +135,16 @@ async function runToggle({ guild, channel, reply }) {
         { $addToSet: { aiOnlyChannels: channel.id } },
         { upsert: true }
     );
+    guild.client?._serverCfgCache?.delete(guild.id);
 
     const embed = new EmbedBuilder()
         .setColor(0x2ECC71)
         .setTitle('🤖 AI-ONLY MODE ENABLED')
         .setDescription(
             `<#${channel.id}> is now AI-only.\n\n` +
-            '• ❌ All bot commands are disabled\n' +
-            '• ✅ `#` AI questions still work\n' +
-            '• ✅ @bot mentions still get AI replies\n\n' +
-            `Run again to disable.`
+            '• ❌ Prefix and slash commands get blocked with a notice\n' +
+            '• ✅ AI chat still works by mentioning me or replying to my message\n\n' +
+            'To restore commands, run `.setaichannel #channel` or `/setaichannel channel` from another channel.'
         )
         .setTimestamp();
 
