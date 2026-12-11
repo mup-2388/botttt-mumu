@@ -29,7 +29,7 @@ try {
 const fs = require('fs');
 const path = require('path');
 const { getGuildPrefix, DEFAULT_PREFIX } = require('./utils/prefixManager');
-const { sanitizeMentions } = require('./utils/stringHelpers');
+const { getPrefixCommandBlock, isAiOnlyChannel, createCommandBlockReply } = require('./utils/aiOnlyChannelGuard');
 const { buildSafeReply } = require('./utils/aiGuard');
 const { fitSlashCommandsToLimit } = require('./utils/slashCommandLimit');
 const selfRoleService = require('./utils/selfRoles');
@@ -522,6 +522,18 @@ client.on('interactionCreate', async (interaction) => {
     /* ── Slash Commands ── */
 
     if (interaction.isChatInputCommand()) {
+        if (interaction.guildId && interaction.channelId) {
+            try {
+                const { ServerConfig } = require('./models/Tournament');
+                const serverConfig = await ServerConfig.findOne({ guildId: interaction.guildId }).lean();
+                if (isAiOnlyChannel(serverConfig, interaction.channelId)) {
+                    return interaction.reply(createCommandBlockReply({ ephemeral: true }));
+                }
+            } catch (error) {
+                console.error('[commandChannelGuard] failed to check slash channel:', error?.message || error);
+            }
+        }
+
         const command = client.commands.get(interaction.commandName);
         if (command) {
             await runCommand(command, interaction, null, true);
@@ -726,7 +738,6 @@ client.on('messageCreate', async (message) => {
 
     if (message.author.bot || !message.guild) return;
 
-    const isOwner = SUPER_OWNER_IDS.has(message.author.id);
     const isCreator = message.author.id === CREATOR_ID;
     const aiMentionContext = {
         mentionedUserIds: [...new Set(message.mentions.users.keys())].filter(userId => userId !== client.user?.id),
@@ -749,10 +760,19 @@ client.on('messageCreate', async (message) => {
     }
 
     const aiEnabled = serverCfg.aiEnabled !== false;
-    const aiOnlyChannels = serverCfg.aiOnlyChannels || [];
-    const isAiOnlyChannel = aiOnlyChannels.includes(message.channel.id);
-
     const prefix = await getGuildPrefix(message.guild.id);
+
+    const commandBlock = getPrefixCommandBlock({
+        config: serverCfg,
+        channelId: message.channel.id,
+        content: message.content,
+        prefix,
+        hasMassMention: message.mentions.everyone === true
+    });
+    if (commandBlock) {
+        if (commandBlock.silent) return;
+        return message.reply(commandBlock.reply);
+    }
 
     const userAfk = client.afk.get(message.author.id);
     if (userAfk && !message.content.startsWith(`${prefix}afk`)) {
@@ -925,42 +945,6 @@ client.on('messageCreate', async (message) => {
         learnUserEmojis(message.guild.id, message.author.id, message.content);
     } catch {
         /* never break the handler over style tracking */
-    }
-
-    /* ── AI-only channel: block commands (owner bypasses) ── */
-    if (isAiOnlyChannel && !isOwner) {
-        if (message.content.startsWith(prefix)) {
-            if (aiEnabled) {
-                const commandText = message.content.slice(prefix.length).trim();
-                if (commandText) {
-                    try {
-                        const { askFootball } = require('./utils/footballAI');
-                        message.channel.sendTyping().catch(() => null);
-                        const answer = await askFootball(commandText, {
-                            guildId: message.guild.id,
-                            channelId: message.channel.id,
-                            userId: message.author.id,
-                            username: message.author.username,
-                            displayName: message.member?.displayName,
-                            client,
-                            mentionedUserIds: aiMentionContext.mentionedUserIds,
-                            botId: aiMentionContext.botId,
-                            hasMassMention: aiMentionContext.hasMassMention
-                        });
-                        if (answer) {
-                            return message.reply(buildSafeReply(answer, {
-                                allowOwnerPing: isCreator,
-                                pingReplyUser: isCreator,
-                                allowedUserIds: aiMentionContext.mentionedUserIds
-                            }));
-                        }
-                    } catch (error) {
-                        console.error('[footballAI] ai-only channel error:', error);
-                    }
-                }
-            }
-            return;
-        }
     }
 
     if (!message.content.startsWith(prefix)) return;
